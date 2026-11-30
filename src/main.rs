@@ -8,7 +8,6 @@ mod basket;
 mod capture;
 mod clipboard;
 mod gfx;
-#[cfg(debug_assertions)]
 mod icon;
 mod overlay;
 mod settings;

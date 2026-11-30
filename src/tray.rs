@@ -1,17 +1,17 @@
-//! 托盘图标：运行时用 Direct2D 画出来，跟随任务栏深浅色；篮子里有图时右上角亮一个蓝点
+//! 托盘图标：运行时用程序图标的画法画出来；篮子里有图时右上角亮一个蓝色角标
 
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Gdi::*;
-use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::LibraryLoader::*;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::basket::ACCENT;
 use crate::gfx::*;
+use crate::icon;
 use crate::util::*;
 
 pub const WM_TRAY: u32 = WM_APP + 1;
@@ -87,37 +87,34 @@ impl Tray {
     }
 }
 
-/// 取景框四角 + 中间一块小方片
-fn make_icon(g: &Gfx, light: bool, dot: bool) -> Result<HICON> {
-    let (_, s) = primary_work_area();
-    let size = (16.0 * s).round().max(16.0) as u32;
+/// 和程序图标同一个图案；有图时右上角加一个蓝色角标
+pub fn render(g: &Gfx, size: u32, light: bool, dot: bool) -> Result<windows::Win32::Graphics::Imaging::IWICBitmap> {
     let k = size as f32 / 16.0;
-    let color = if light { 0x1C1C1E } else { 0xFFFFFF };
     unsafe {
-        let wb = g.wic.CreateBitmap(size, size, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
-        {
+        let wb = icon::render(g, size)?;
+        if dot {
             let rt = g
                 .d2d
                 .CreateWicBitmapRenderTarget(&wb, &rt_props(D2D1_RENDER_TARGET_TYPE_SOFTWARE, D2D1_ALPHA_MODE_PREMULTIPLIED))?;
-            let br = rt.CreateSolidColorBrush(&rgba(color, 1.0), None)?;
             rt.BeginDraw();
-            rt.Clear(Some(&rgba(0, 0.0)));
-            let (a, b, l, w) = (1.75 * k, 16.0 * k - 1.75 * k, 4.5 * k, 1.5 * k);
-            let corners = [(a, a, 1.0, 1.0), (b, a, -1.0, 1.0), (b, b, -1.0, -1.0), (a, b, 1.0, -1.0)];
-            for (i, (cx, cy, dx, dy)) in corners.into_iter().enumerate() {
-                if dot && i == 1 {
-                    continue;
-                }
-                rt.DrawLine(pt(cx, cy), pt(cx + dx * l, cy), &br, w, &g.round);
-                rt.DrawLine(pt(cx, cy), pt(cx, cy + dy * l), &br, w, &g.round);
-            }
-            rt.FillRoundedRectangle(&Rect::new(5.0 * k, 6.0 * k, 6.0 * k, 4.0 * k).rr(1.2 * k), &br);
-            if dot {
-                br.SetColor(&rgba(ACCENT, 1.0));
-                rt.FillEllipse(&circle(12.5 * k, 3.5 * k, 3.0 * k), &br);
-            }
+            // 角标外圈用任务栏的颜色描一圈，跟图标分开
+            let ring = if light { 0xF3F3F3 } else { 0x202020 };
+            let br = rt.CreateSolidColorBrush(&rgba(ring, 1.0), None)?;
+            let (cx, cy, r) = (12.6 * k, 3.4 * k, 3.0 * k);
+            rt.FillEllipse(&circle(cx, cy, r + 1.2 * k), &br);
+            br.SetColor(&rgba(ACCENT, 1.0));
+            rt.FillEllipse(&circle(cx, cy, r), &br);
             rt.EndDraw(None, None)?;
         }
+        Ok(wb)
+    }
+}
+
+fn make_icon(g: &Gfx, light: bool, dot: bool) -> Result<HICON> {
+    let (_, s) = primary_work_area();
+    let size = (16.0 * s).round().max(16.0) as u32;
+    unsafe {
+        let wb = render(g, size, light, dot)?;
         let mut px = vec![0u8; (size * size * 4) as usize];
         wb.CopyPixels(std::ptr::null(), size * 4, &mut px)?;
         // 图标要的是非预乘 alpha

@@ -1,11 +1,11 @@
-//! 调试用：渲染程序图标（多尺寸打包成 .ico）。
-//! 图案：圆角方块上一个取景框，框里一叠错开的卡片——连续截图、攒在一起。
-//! 用法：`screen-basket --make-icon assets\icon.ico`
+//! 程序图标的画法：圆角方块上一个取景框，框里一叠错开的卡片——连续截图、攒在一起。
+//! 托盘图标运行时用它现画；调试版还能导出多尺寸 .ico：`screen-basket --make-icon assets\icon.ico`
 
+#[cfg(debug_assertions)]
 use std::path::Path;
 
 use windows::core::*;
-use windows::Foundation::Numerics::Matrix3x2;
+#[cfg(debug_assertions)]
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -14,8 +14,10 @@ use windows::Win32::Graphics::Imaging::*;
 use crate::gfx::*;
 use crate::util::*;
 
+#[cfg(debug_assertions)]
 const SIZES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 256];
 
+#[cfg(debug_assertions)]
 pub fn export(g: &Gfx, out: &Path) -> Result<()> {
     let mut entries = Vec::new();
     for n in SIZES {
@@ -31,11 +33,26 @@ pub fn export(g: &Gfx, out: &Path) -> Result<()> {
         };
         entries.push((n, data));
     }
-    std::fs::write(out, pack_ico(&entries)).map_err(|_| Error::from(E_FAIL))
+    std::fs::write(out, pack_ico(&entries)).map_err(|_| Error::from(E_FAIL))?;
+    // 托盘图标预览（浅色/深色任务栏 × 有无角标）写到临时目录，方便核对，不进仓库
+    let dir = std::env::temp_dir().join("screen-basket-tray");
+    let _ = std::fs::create_dir_all(&dir);
+    println!("托盘预览：{}", dir.display());
+    for size in [16u32, 20, 24, 32] {
+        for (light, tag) in [(true, "light"), (false, "dark")] {
+            for dot in [false, true] {
+                let bmp = crate::tray::render(g, size, light, dot)?;
+                let png = unsafe { encode_png(g, &bmp)? };
+                let name = format!("tray-{size}-{tag}{}.png", if dot { "-dot" } else { "" });
+                let _ = std::fs::write(dir.join(name), png);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 渲染一个尺寸。图案按 256×256 的坐标来画，再整体缩放
-fn render(g: &Gfx, n: u32) -> Result<IWICBitmap> {
+pub fn render(g: &Gfx, n: u32) -> Result<IWICBitmap> {
     unsafe {
         let bmp = g.wic.CreateBitmap(n, n, &GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad)?;
         let rt = g
@@ -44,8 +61,8 @@ fn render(g: &Gfx, n: u32) -> Result<IWICBitmap> {
         let k = n as f32 / 256.0;
         rt.BeginDraw();
         rt.Clear(Some(&rgba(0, 0.0)));
-        rt.SetTransform(&rot_scale(0.0, 0.0, 0.0, k));
-        draw(g, &rt, n <= 24, k)?;
+        rt.SetTransform(&scale_at(k, 0.0, 0.0));
+        draw(g, &rt, n <= 24)?;
         rt.EndDraw(None, None)?;
         Ok(bmp)
     }
@@ -60,7 +77,7 @@ const CARD_FRONT: (u32, u32) = (0x3D9BFF, 0x0A6CF0);
 const GLYPH: u32 = 0xFFFFFF;
 
 /// 图案：取景框的四个角，框里一叠错开的卡片（最前面一张是图片）
-unsafe fn draw(g: &Gfx, rt: &ID2D1RenderTarget, small: bool, _k: f32) -> Result<()> {
+unsafe fn draw(g: &Gfx, rt: &ID2D1RenderTarget, small: bool) -> Result<()> {
     let br = rt.CreateSolidColorBrush(&rgba(0, 1.0), None)?;
 
     // 底板：圆角方块；小尺寸铺满
@@ -125,19 +142,6 @@ unsafe fn card(rt: &ID2D1RenderTarget, br: &ID2D1SolidColorBrush, c: (f32, f32),
     Ok(r)
 }
 
-/// 绕 (cx, cy) 旋转 deg 度，再整体缩放 k
-fn rot_scale(deg: f32, cx: f32, cy: f32, k: f32) -> Matrix3x2 {
-    let (s, c) = deg.to_radians().sin_cos();
-    Matrix3x2 {
-        M11: c * k,
-        M12: s * k,
-        M21: -s * k,
-        M22: c * k,
-        M31: (cx - cx * c + cy * s) * k,
-        M32: (cy - cx * s - cy * c) * k,
-    }
-}
-
 unsafe fn linear(rt: &ID2D1RenderTarget, a: (f32, f32), b: (f32, f32), list: &[(f32, u32, f32)]) -> Result<ID2D1LinearGradientBrush> {
     let stops: Vec<D2D1_GRADIENT_STOP> =
         list.iter().map(|&(position, c, al)| D2D1_GRADIENT_STOP { position, color: rgba(c, al) }).collect();
@@ -146,6 +150,7 @@ unsafe fn linear(rt: &ID2D1RenderTarget, a: (f32, f32), b: (f32, f32), list: &[(
     rt.CreateLinearGradientBrush(&props, None, &col)
 }
 
+#[cfg(debug_assertions)]
 /// ICO 里的传统位图：BITMAPINFOHEADER（高度写两倍）+ 自下而上的 BGRA + 全零的 AND 掩码
 unsafe fn dib(g: &Gfx, src: &IWICBitmap, n: u32) -> Result<Vec<u8>> {
     let conv = g.wic.CreateFormatConverter()?;
@@ -170,6 +175,7 @@ unsafe fn dib(g: &Gfx, src: &IWICBitmap, n: u32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+#[cfg(debug_assertions)]
 unsafe fn encode_png(g: &Gfx, src: &IWICBitmap) -> Result<Vec<u8>> {
     let tmp = std::env::temp_dir().join(format!("screen-basket-icon-{}.png", std::process::id()));
     let stream = g.wic.CreateStream()?;
@@ -198,6 +204,7 @@ unsafe fn encode_png(g: &Gfx, src: &IWICBitmap) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+#[cfg(debug_assertions)]
 /// ICO 容器：文件头 + 目录 + 每个尺寸一张图
 fn pack_ico(entries: &[(u32, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();

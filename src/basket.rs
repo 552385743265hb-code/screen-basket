@@ -907,7 +907,7 @@ impl Basket {
             }
             let pulse = self.bump.map_or(0.0, |b| (PI * (b.elapsed().as_secs_f32() / BUMP_SECS).min(1.0)).sin());
             rt.SetTransform(&scale_at(1.0 + 0.06 * pulse, ball.cx(), ball.cy()));
-            let look = BallLook { s, dark: self.dark, glint: self.glint, a: ba, pulse, count: Some(n) };
+            let look = BallLook { s, dark: self.dark, glint: self.glint, a: ba, pulse, count: n };
             glass_ball(g, rt, &br, ball, &look)?;
             rt.SetTransform(&identity());
             if self.hover < 1.0 {
@@ -955,23 +955,23 @@ impl Basket {
 
 /// 球的外观参数
 #[derive(Clone, Copy)]
-pub struct BallLook {
+struct BallLook {
     /// 尺寸缩放（逻辑像素 → 物理像素）
-    pub s: f32,
-    pub dark: bool,
+    s: f32,
+    dark: bool,
     /// 高光方向（弧度）
-    pub glint: f32,
+    glint: f32,
     /// 整体透明度
-    pub a: f32,
+    a: f32,
     /// 落图弹跳 0~1
-    pub pulse: f32,
-    /// 张数；None 表示画成程序图标（不写数字、图案居中放大、球体不透明、只留贴边光）
-    pub count: Option<usize>,
+    pulse: f32,
+    /// 张数
+    count: usize,
 }
 
 /// 玻璃球：居中恒定的柔光 + 半透明球体 + 叠放的图片图标和张数。
 /// 深色是烟灰玻璃，浅色是磨砂白玻璃，跟随系统主题。
-pub unsafe fn glass_ball(
+unsafe fn glass_ball(
     g: &Gfx,
     rt: &ID2D1RenderTarget,
     br: &ID2D1SolidColorBrush,
@@ -979,14 +979,13 @@ pub unsafe fn glass_ball(
     look: &BallLook,
 ) -> Result<()> {
     let BallLook { s, dark, glint, a, pulse, count } = *look;
-    let icon = count.is_none();
     let (cx, cy, r) = (ball.cx(), ball.cy(), ball.w / 2.0);
     // 高光方向只跟着鼠标微微偏一点，光晕本身不动
     let (lx, ly) = (glint.cos(), glint.sin());
     const CYAN: u32 = 0x64D2FF;
 
     // 浅色：先垫一层很淡的投影，白球放在白底上也分得清
-    if !dark && !icon {
+    if !dark {
         let sr = r + 9.0 * s;
         let shade = radial(
             rt,
@@ -1000,8 +999,7 @@ pub unsafe fn glass_ball(
     // 外圈光晕：居中、恒定。外面一层大而柔，里面一层紧贴球边、更亮
     let (halo_c, halo_a, ring_c, ring_a) =
         if dark { (CYAN, 0.34, CYAN, 0.62) } else { (0x5AC8FA, 0.30, ACCENT, 0.42) };
-    let layers: &[(u32, f32, f32)] = if icon { &[(ring_c, 0.8, 7.0)] } else { &[(halo_c, halo_a, 19.0), (ring_c, ring_a, 7.0)] };
-    for &(c, alpha, spread) in layers {
+    for (c, alpha, spread) in [(halo_c, halo_a, 19.0), (ring_c, ring_a, 7.0)] {
         let gr = r + spread * s;
         let edge = r / gr;
         let glow = radial(
@@ -1016,8 +1014,6 @@ pub unsafe fn glass_ball(
     // 球体：靠光源处略亮
     let (hi, hi_a, lo, lo_a) =
         if dark { (0x4A4A4E, 0.74, 0x1C1C1E, 0.86) } else { (0xFFFFFF, 0.94, 0xD6E0EE, 0.90) };
-    // 图标要不透明，不然贴在桌面上会透出底色
-    let (hi_a, lo_a) = if icon { (1.0, 1.0) } else { (hi_a, lo_a) };
     let body = radial(
         rt,
         (cx + lx * r * 0.35, cy + ly * r * 0.35),
@@ -1076,44 +1072,40 @@ pub unsafe fn glass_ball(
 
     // 叠放的两张图：后一张描边、前一张实心带小山小太阳；落图时轻轻跳一下、错开一点
     let (fg, cut) = if dark { (0xF5F5F7, 0x2C2C2E) } else { (0x1C1C1E, 0xF4F6FA) };
-    // 图案自己的缩放：程序图标里没有数字，图案放大居中
-    let k = if icon { s * 1.5 } else { s };
     let lift = 2.5 * s * pulse;
     let spread = 1.5 * s * pulse;
-    let (cw, ch, cr) = (17.0 * k, 13.0 * k, 2.6 * k);
-    let (icx, icy) = if icon { (cx, cy + 0.5 * k) } else { (cx, cy - 5.0 * s - lift) };
-    let front = Rect::new(icx - cw / 2.0 - 1.6 * k, icy - ch / 2.0 + 1.6 * k, cw, ch);
-    let back = front.offset(3.4 * k + spread, -3.4 * k - spread);
+    let (cw, ch, cr) = (17.0 * s, 13.0 * s, 2.6 * s);
+    let (icx, icy) = (cx, cy - 5.0 * s - lift);
+    let front = Rect::new(icx - cw / 2.0 - 1.6 * s, icy - ch / 2.0 + 1.6 * s, cw, ch);
+    let back = front.offset(3.4 * s + spread, -3.4 * s - spread);
     br.SetColor(&rgba(fg, 0.55 * a));
-    rt.DrawRoundedRectangle(&back.inflate(-0.65 * k).rr(cr), br, 1.3 * k, None);
+    rt.DrawRoundedRectangle(&back.inflate(-0.65 * s).rr(cr), br, 1.3 * s, None);
     // 前一张外圈留一道和球体同色的缝，跟后一张分开
     br.SetColor(&rgba(cut, a));
-    rt.FillRoundedRectangle(&front.inflate(1.3 * k).rr(cr + 1.3 * k), br);
+    rt.FillRoundedRectangle(&front.inflate(1.3 * s).rr(cr + 1.3 * s), br);
     br.SetColor(&rgba(fg, 0.92 * a));
     rt.FillRoundedRectangle(&front.rr(cr), br);
     // 画面：太阳 + 两座山
     br.SetColor(&rgba(cut, a));
-    rt.FillEllipse(&circle(front.x + 4.6 * k, front.y + 4.0 * k, 1.6 * k), br);
+    rt.FillEllipse(&circle(front.x + 4.6 * s, front.y + 4.0 * s, 1.6 * s), br);
     let (fx, fy) = (front.x, front.y);
-    let foot = fy + ch - 2.3 * k;
+    let foot = fy + ch - 2.3 * s;
     let hills = g.path(|sk| {
-        let p = |x: f32, y: f32| pt(fx + x * k, y);
+        let p = |x: f32, y: f32| pt(fx + x * s, y);
         sk.BeginFigure(p(2.3, foot), D2D1_FIGURE_BEGIN_FILLED);
-        sk.AddLine(p(7.4, fy + 5.6 * k));
-        sk.AddLine(p(10.4, fy + 8.6 * k));
-        sk.AddLine(p(11.8, fy + 7.2 * k));
+        sk.AddLine(p(7.4, fy + 5.6 * s));
+        sk.AddLine(p(10.4, fy + 8.6 * s));
+        sk.AddLine(p(11.8, fy + 7.2 * s));
         sk.AddLine(p(14.7, foot));
         sk.EndFigure(D2D1_FIGURE_END_CLOSED);
     })?;
     rt.FillGeometry(&hills, br, None);
 
     // 张数：小一号，放在图标下面
-    if let Some(n) = count {
-        let font = g.font(UI_FONT, 11.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
-        let label = if n > 99 { "99+".to_string() } else { n.to_string() };
-        br.SetColor(&rgba(fg, 0.78 * a));
-        text_in(g, rt, br, &label, &font, Rect::new(cx - r, cy + 5.0 * s, 2.0 * r, 13.0 * s));
-    }
+    let font = g.font(UI_FONT, 11.5 * s, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+    let label = if count > 99 { "99+".to_string() } else { count.to_string() };
+    br.SetColor(&rgba(fg, 0.78 * a));
+    text_in(g, rt, br, &label, &font, Rect::new(cx - r, cy + 5.0 * s, 2.0 * r, 13.0 * s));
     Ok(())
 }
 
